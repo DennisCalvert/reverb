@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Scheduled Reverb deal search that posts to Slack
+
+Parameters:
+  SecretName:
+    Type: String
+    Default: reverb-search/runtime-secrets
+  ScheduleExpression:
+    Type: String
+    Default: cron(0 7-22 * * ? *)
+    Description: Evaluated in America/Chicago. The default is hourly, 7 AM to 10 PM.
+  ScheduleState:
+    Type: String
+    Default: ENABLED
+    AllowedValues: [ENABLED, DISABLED]
+  AlertTopicName:
+    Type: String
+    Default: comic-search-alerts
+    Description: Existing SNS topic in this account and region that receives failure alarms.
+
+Resources:
+  StateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/reverb-search
+      RetentionInDays: 30
+
+  SearchFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: LogGroup
+    Properties:
+      FunctionName: reverb-search
+      CodeUri: src/
+      Handler: reverb_search.lambda_handler.handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 256
+      Timeout: 600
+      Environment:
+        Variables:
+          SECRET_NAME: !Ref SecretName
+          STATE_BUCKET: !Ref StateBucket
+      # A retry could repeat posts, and the next scheduled run picks up whatever was missed.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject, s3:PutObject]
+              Resource: !Sub '${StateBucket.Arn}/state/*'
+            # Without ListBucket, S3 reports a missing file as AccessDenied.
+            - Effect: Allow
+              Action: s3:ListBucket
+              Resource: !GetAtt StateBucket.Arn
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}-*'
+      Events:
+        Schedule:
+          Type: ScheduleV2
+          Properties:
+            Name: reverb-search
+            ScheduleExpression: !Ref ScheduleExpression
+            ScheduleExpressionTimezone: America/Chicago
+            State: !Ref ScheduleState
+            RetryPolicy:
+              MaximumRetryAttempts: 0
+
+  FailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: reverb-search-failed
+      AlarmDescription: A Reverb deal search run had an error
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref SearchFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Sub 'arn:${AWS::Partition}:sns:${AWS::Region}:${AWS::AccountId}:${AlertTopicName}'
+
+Outputs:
+  FunctionName:
+    Value: !Ref SearchFunction
+  StateBucket:
+    Value: !Ref StateBucket

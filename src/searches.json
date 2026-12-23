@@ -1,0 +1,18 @@
+{
+  "defaults": {
+    "item_region": "US",
+    "include_shipping": true,
+    "conditions": [],
+    "exclude_terms": ["t-shirt", "tee", "service notes", "manual", "knob", "decal", "sticker"]
+  },
+  "searches": [
+    {
+      "id": "example-boss-dm-2",
+      "enabled": false,
+      "query": "boss dm-2",
+      "max_price": 200,
+      "product_type": "effects-and-pedals",
+      "exclude_terms": ["dm-2w"]
+    }
+  ]
+}
